@@ -17,6 +17,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.svm import SVC
 from sklearn.neighbors import KNeighborsClassifier
 from sklearn.tree import DecisionTreeClassifier
+from sklearn.model_selection import StratifiedKFold, cross_val_score
 from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
 
 iris = load_iris()
@@ -69,6 +70,17 @@ fig.suptitle("Decision boundaries on the real Iris dataset (PCA, 2D)", fontsize=
 fig.tight_layout(rect=[0, 0, 1, 0.96])
 fig.savefig("fig_boundaries.png", dpi=300, bbox_inches="tight")
 print("Saved fig_boundaries.png")
+
+# Five-fold stratified CV accuracy for the four classifiers above.
+# Two protocols: the four standardized features, and the 2-D PCA projection
+# displayed in fig_boundaries.png. These are the numbers quoted in the paper.
+cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=0)
+print("5-FOLD ACCURACY")
+for label, Z in [("4-D standardized", Xs), ("2-D PCA (Fig. 5)", Xp)]:
+    print(label)
+    for name, clf in clfs.items():
+        scores = cross_val_score(clf, Z, y, cv=cv)
+        print(f"  {name:22s} {scores.mean():.3f} +/- {scores.std():.3f}")
 
 # ----------------------------------------------------------------------------
 # FIG 6: clustering after dimensionality reduction (real Iris, 4 features)
