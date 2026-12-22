@@ -1,14 +1,15 @@
-"""Generate real-data figures for the classification-algorithms survey.
-All data come from the Iris benchmark (Fisher, 1936), shipped with scikit-learn.
-Nothing is fabricated: every scatter point and metric is computed from the
-real dataset via deterministic scikit-learn routines.
+"""Generate the Iris figures used in the classification-algorithms survey.
+
+The script reads the archived ``iris.csv`` snapshot directly, so the figures do
+not depend on scikit-learn's bundled copy of the dataset.
 """
-import csv
+from pathlib import Path
+
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from sklearn.datasets import load_iris
+from scipy.optimize import linear_sum_assignment
 from sklearn.preprocessing import StandardScaler
 from sklearn.decomposition import PCA
 from sklearn.manifold import TSNE
@@ -20,20 +21,22 @@ from sklearn.tree import DecisionTreeClassifier
 from sklearn.model_selection import StratifiedKFold, cross_val_score
 from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
 
-iris = load_iris()
-X = iris.data
-y = iris.target
-species = iris.target_names  # ['setosa','versicolor','virginica']
+DATA_PATH = Path(__file__).with_name("iris.csv")
+FEATURE_COLUMNS = ("sepal_length", "sepal_width", "petal_length", "petal_width")
+species = np.array(["setosa", "versicolor", "virginica"])
+species_to_index = {name: index for index, name in enumerate(species)}
 
-# Archive the real dataset as a self-contained CSV snapshot (no external download
-# needed). This is the exact Iris data used for every number and figure below.
-with open("iris.csv", "w", newline="") as f:
-    w = csv.writer(f)
-    w.writerow(["sepal_length", "sepal_width", "petal_length",
-                "petal_width", "species"])
-    for row, lab in zip(X, y):
-        w.writerow([f"{v:.4f}" for v in row] + [species[lab]])
-print("Saved iris.csv (150 rows, real Iris data)")
+
+def load_iris_snapshot(path=DATA_PATH):
+    """Load the archived Iris snapshot without relying on sklearn's data loader."""
+    data = np.genfromtxt(path, delimiter=",", names=True, dtype=None, encoding="utf-8")
+    X = np.column_stack([data[name] for name in FEATURE_COLUMNS]).astype(float)
+    y = np.array([species_to_index[name] for name in data["species"]], dtype=int)
+    return X, y
+
+
+X, y = load_iris_snapshot()
+print(f"Loaded {len(y)} rows from {DATA_PATH.name}")
 
 COL = ["#d62728", "#2ca02c", "#1f77b4"]
 
@@ -53,21 +56,24 @@ xx, yy = np.meshgrid(np.linspace(Xp[:, 0].min() - 0.6, Xp[:, 0].max() + 0.6, 240
                      np.linspace(Xp[:, 1].min() - 0.6, Xp[:, 1].max() + 0.6, 240))
 grid = np.c_[xx.ravel(), yy.ravel()]
 
-fig, axes = plt.subplots(2, 2, figsize=(6.4, 5.2))
+fig, axes = plt.subplots(2, 2, figsize=(7.0, 5.8))
+legend_handles = []
 for ax, (name, clf) in zip(axes.ravel(), clfs.items()):
     clf.fit(Xp, y)
     Z = clf.predict(grid).reshape(xx.shape)
     ax.contourf(xx, yy, Z, alpha=0.18, cmap=matplotlib.colors.ListedColormap(COL))
     for c in range(3):
-        ax.scatter(Xp[y == c, 0], Xp[y == c, 1], s=12, c=COL[c],
-                   edgecolors="k", linewidths=0.3, label=species[c])
-    ax.set_title(name, fontsize=9)
-    ax.set_xlabel("PC1", fontsize=8)
-    ax.set_ylabel("PC2", fontsize=8)
-    ax.tick_params(labelsize=7)
-    ax.legend(fontsize=6, loc="upper right", framealpha=0.6)
-fig.suptitle("Decision boundaries on the real Iris dataset (PCA, 2D)", fontsize=10)
-fig.tight_layout(rect=[0, 0, 1, 0.96])
+        handle = ax.scatter(Xp[y == c, 0], Xp[y == c, 1], s=14, c=COL[c],
+                            edgecolors="k", linewidths=0.3)
+        if len(legend_handles) < 3:
+            legend_handles.append(handle)
+    ax.set_title(name, fontsize=13)
+    ax.set_xlabel("PC1", fontsize=12)
+    ax.set_ylabel("PC2", fontsize=12)
+    ax.tick_params(labelsize=10)
+fig.legend(legend_handles, species, loc="upper center", ncol=3,
+           fontsize=11, frameon=False)
+fig.tight_layout(rect=[0, 0, 1, 0.94])
 fig.savefig("fig_boundaries.png", dpi=300, bbox_inches="tight")
 print("Saved fig_boundaries.png")
 
@@ -83,46 +89,73 @@ for label, Z in [("4-D standardized", Xs), ("2-D PCA (Fig. 5)", Xp)]:
         print(f"  {name:22s} {scores.mean():.3f} +/- {scores.std():.3f}")
 
 # ----------------------------------------------------------------------------
-# FIG 6: clustering after dimensionality reduction (real Iris, 4 features)
+# FIG 4: clustering after dimensionality reduction (real Iris, 4 features)
 # ----------------------------------------------------------------------------
 Xr = StandardScaler().fit_transform(X)
 Xp2 = PCA(n_components=2, random_state=0).fit_transform(Xr)
 Xt = TSNE(n_components=2, random_state=0, init="pca").fit_transform(Xr)
 
+
+def align_cluster_labels(labels, truth, n_classes=3):
+    """Match arbitrary cluster IDs to class IDs by maximum overlap."""
+    contingency = np.zeros((n_classes, n_classes), dtype=int)
+    for true_label, cluster_label in zip(truth, labels):
+        contingency[true_label, cluster_label] += 1
+    true_index, cluster_index = linear_sum_assignment(-contingency)
+    mapping = {cluster: true for true, cluster in zip(true_index, cluster_index)}
+    return np.array([mapping[label] for label in labels], dtype=int)
+
+
 def cluster_score(Xin):
     km = KMeans(n_clusters=3, n_init=10, random_state=0).fit(Xin)
     ari = adjusted_rand_score(y, km.labels_)
     nmi = normalized_mutual_info_score(y, km.labels_)
-    return km.labels_, ari, nmi
+    aligned = align_cluster_labels(km.labels_, y)
+    return aligned, ari, nmi
 
 lab_raw, ari_raw, nmi_raw = cluster_score(Xr)
 lab_pca, ari_pca, nmi_pca = cluster_score(Xp2)
 lab_ts, ari_ts, nmi_ts = cluster_score(Xt)
 
-fig, axes = plt.subplots(2, 2, figsize=(6.4, 5.2))
-# (a) ground truth on PCA
-axes[0, 0].scatter(Xp2[:, 0], Xp2[:, 1], s=14, c=[COL[c] for c in y],
+fig, axes = plt.subplots(2, 2, figsize=(7.0, 5.8))
+legend_handles = []
+
+axes[0, 0].set_title("True species (PCA)", fontsize=13)
+for c in range(3):
+    handle = axes[0, 0].scatter(
+        Xp2[y == c, 0], Xp2[y == c, 1], s=14, c=COL[c],
+        edgecolors="k", linewidths=0.3
+    )
+    legend_handles.append(handle)
+axes[0, 0].set_xlabel("PC1", fontsize=12)
+axes[0, 0].set_ylabel("PC2", fontsize=12)
+
+axes[0, 1].scatter(Xp2[:, 0], Xp2[:, 1], s=14,
+                   c=[COL[label] for label in lab_raw],
                    edgecolors="k", linewidths=0.3)
-axes[0, 0].set_title("True species (PCA view)", fontsize=9)
-# (b) KMeans on raw 4D
-axes[0, 1].scatter(Xp2[:, 0], Xp2[:, 1], s=14, c=[COL[l] for l in lab_raw],
+axes[0, 1].set_title("K-means: raw 4-D\n(PCA view)", fontsize=13)
+axes[0, 1].set_xlabel("PC1", fontsize=12)
+axes[0, 1].set_ylabel("PC2", fontsize=12)
+
+axes[1, 0].scatter(Xp2[:, 0], Xp2[:, 1], s=14,
+                   c=[COL[label] for label in lab_pca],
                    edgecolors="k", linewidths=0.3)
-axes[0, 1].set_title("K-means on raw 4-D feats", fontsize=9)
-# (c) KMeans on PCA
-axes[1, 0].scatter(Xp2[:, 0], Xp2[:, 1], s=14, c=[COL[l] for l in lab_pca],
+axes[1, 0].set_title("K-means: PCA 2-D", fontsize=13)
+axes[1, 0].set_xlabel("PC1", fontsize=12)
+axes[1, 0].set_ylabel("PC2", fontsize=12)
+
+axes[1, 1].scatter(Xt[:, 0], Xt[:, 1], s=14,
+                   c=[COL[label] for label in lab_ts],
                    edgecolors="k", linewidths=0.3)
-axes[1, 0].set_title("K-means on PCA (2-D)", fontsize=9)
-# (d) KMeans on t-SNE
-axes[1, 1].scatter(Xt[:, 0], Xt[:, 1], s=14, c=[COL[l] for l in lab_ts],
-                   edgecolors="k", linewidths=0.3)
-axes[1, 1].set_title("K-means on t-SNE (2-D)", fontsize=9)
+axes[1, 1].set_title("K-means: t-SNE 2-D", fontsize=13)
+axes[1, 1].set_xlabel("t-SNE 1", fontsize=12)
+axes[1, 1].set_ylabel("t-SNE 2", fontsize=12)
+
 for ax in axes.ravel():
-    ax.set_xlabel("dim 1", fontsize=8)
-    ax.set_ylabel("dim 2", fontsize=8)
-    ax.tick_params(labelsize=7)
-fig.suptitle("Clustering the real Iris data after dimensionality reduction",
-             fontsize=10)
-fig.tight_layout(rect=[0, 0, 1, 0.96])
+    ax.tick_params(labelsize=10)
+fig.legend(legend_handles, species, loc="upper center", ncol=3,
+           fontsize=11, frameon=False)
+fig.tight_layout(rect=[0, 0, 1, 0.94])
 fig.savefig("fig_clustdr.png", dpi=300, bbox_inches="tight")
 print("Saved fig_clustdr.png")
 
